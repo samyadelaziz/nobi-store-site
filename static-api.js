@@ -2,11 +2,24 @@
 // GitHub Pages is static, so the Node proxy endpoints are unavailable here.
 // These sources are queried directly from the browser (all send CORS headers):
 // Sketchfab, Smithsonian Open Access, NASA 3D Resources, Khronos glTF samples,
-// Wikimedia Commons. Printables, MakerWorld and NIH 3D need the local server.
+// Wikimedia Commons, Poly Pizza, Objaverse, Hugging Face, Thingiverse.
+// Printables, MakerWorld and NIH 3D need the local server.
 
 const PER_SOURCE = 12;
 const KH = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/';
 const VIEW_ONLY = new Set(['sketchfab']);
+
+// licence filter (Sketchfab is filtered upstream by its own API parameter)
+function licenseMatch(item, filter) {
+if (!filter) return true;
+if (item.source === 'sketchfab') return true;
+const l = String(item.license || '');
+if (filter === 'cc0') return /\bCC0\b|public domain/i.test(l);
+if (filter === 'by') return /attribution/i.test(l) && !/non-?commercial/i.test(l) && !/share alike/i.test(l);
+if (filter === 'by-sa') return /share alike/i.test(l) && !/non-?commercial/i.test(l);
+if (filter === 'nc') return /non-?commercial/i.test(l);
+return true;
+}
 
 const cache = new Map();
 async function cached(key, ttlMs, fn) {
@@ -227,7 +240,74 @@ async function huggingface(p) {
   return { items, more: rows.length > from + PER_SOURCE };
 }
 
-const SOURCES = { sketchfab, smithsonian, nasa, khronos, commons, poly, objaverse, huggingface };
+/* ---------- Thingiverse ---------- */
+// api.thingiverse.com/v2 accepts an anonymous "view" token and sends CORS headers,
+// so the browser-only build can query it directly.
+const TV_API = 'https://api.thingiverse.com/v2/';
+let tvToken = '', tvTokenAt = 0;
+async function tvAuth() {
+  if (tvToken && Date.now() - tvTokenAt < 30 * 60e3) return tvToken;
+  const j = await getJSON(TV_API + 'auth/view', {}, 20000);
+  if (!j.access) throw new Error('Thingiverse auth unavailable');
+  tvToken = j.access; tvTokenAt = Date.now();
+  return tvToken;
+}
+async function tvGet(pathq, timeout = 20000) {
+  const token = await tvAuth();
+  const r = await fetch(TV_API + pathq, {
+    headers: { Accept: 'application/json', Authorization: 'Bearer ' + token },
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!r.ok) throw new Error('Thingiverse ' + r.status + ' ' + r.statusText);
+  return r.json();
+}
+// valid API sort values: relevant, newest, popular, makes, makes_date, featured, text, trending
+// The API's "popular"/"makes" sorts ignore the search term, so we always fetch term-relevant
+// results and rank by likes locally instead.
+const TV_SORT = { relevance: 'relevant', popular: 'relevant', views: 'relevant', newest: 'newest', name: 'relevant' };
+function tvFiles(d) {
+  const files = [];
+  for (const f of (d?.zip_data?.files || [])) {
+    const name = f.name || 'model';
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    const zip = ext === 'zip';
+    const format = zip ? 'stl' : ({ stl: 'stl', obj: 'obj', glb: 'glb', gltf: 'glb' }[ext] || null);
+    if (!format || !f.url) continue;
+    files.push({ format, url: f.url, label: (zip ? 'ZIP · ' : format.toUpperCase() + ' · ') + name, zip });
+  }
+  return files;
+}
+async function thingiverse(p) {
+  const q = (p.q || '').trim();
+  const u = new URL(TV_API + 'search/things');
+  u.searchParams.set('page', p.page);
+  u.searchParams.set('per_page', PER_SOURCE);
+  u.searchParams.set('sort', TV_SORT[p.sort] || 'relevant');
+  if (q) u.searchParams.set('term', q);
+  const d = await cached('tv:s:' + u.href, 5 * 60e3, () => tvGet('search/things' + u.search));
+  const hits = d.hits || [];
+  const details = await Promise.all(hits.map(h =>
+    cached('tv:d:' + h.id, 24 * 3600e3, () => tvGet('things/' + h.id + '/complete')).catch(() => null)));
+  const items = [];
+  hits.forEach((h, i) => {
+    const det = details[i] || {};
+    const files = tvFiles(det);
+    const formats = [...new Set(files.map(f => f.format))];
+    items.push({
+      id: 'tv-' + h.id, source: 'thingiverse', title: h.name, author: h.creator?.name || 'Thingiverse',
+      thumb: h.thumbnail || null, formats, files, viewer: files.length ? 'three' : 'external',
+      pageUrl: h.public_url || ('https://www.thingiverse.com/thing:' + h.id),
+      license: det.license || 'Creative Commons - Attribution', faces: null,
+      likes: h.like_count, downloads: h.collect_count, comments: h.comment_count,
+      printable: formats.includes('stl'),
+      tags: (det.tags || []).map(t => t.name).slice(0, 8), date: h.created_at,
+    });
+  });
+  if (p.sort === 'popular' || p.sort === 'views') items.sort((a, b) => (b.likes || 0) - (a.likes || 0));
+  return { items, more: (d.total || 0) > p.page * PER_SOURCE };
+}
+
+const SOURCES = { sketchfab, smithsonian, nasa, khronos, commons, poly, objaverse, huggingface, thingiverse };
 export const STATIC_SOURCES = Object.keys(SOURCES);
 export const UNSUPPORTED_SOURCES = ['printables', 'makerworld', 'nih'];
 
@@ -260,7 +340,7 @@ let items = [];
 for (let i = 0; i < PER_SOURCE; i++) for (const l of lists) if (l[i]) items.push(l[i]);
 if (formats.length) items = items.filter(it => it.formats.some(f => formats.includes(f)));
 if (p.maxFaces) items = items.filter(it => !it.faces || it.faces <= p.maxFaces);
-if (p.license) items = items.filter(it => it.source === 'sketchfab' || (p.license === 'cc0' && /CC0|Public/i.test(it.license)));
+if (p.license) items = items.filter(it => licenseMatch(it, p.license));
 if (p.printable) items = items.filter(it => it.printable);
 if (p.sort === 'name') items.sort((a, b) => a.title.localeCompare(b.title));
 return { items, more, errors, page: p.page, sources, viewOnlyHidden: formats.length > 0, static: true };

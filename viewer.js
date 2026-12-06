@@ -59,29 +59,39 @@ export class Viewer {
       buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
       ext = key.split('.').pop().toLowerCase();
     }
-    let obj;
+    return this.loadParts([{ buffer, ext }]);
+  }
+  // Load one or more meshes into a single scene (multi-part assemblies).
+  async loadParts(parts) {
     const mat = () => new THREE.MeshStandardMaterial({ color: 0x9db4ff, metalness: 0.15, roughness: 0.45, side: THREE.DoubleSide });
-    if (ext === 'glb' || ext === 'gltf') {
-      const l = new GLTFLoader().setDRACOLoader(this.draco);
-      const g = await l.parseAsync(buffer, '');
-      obj = g.scene;
-    } else if (ext === 'stl') {
-      const geo = new STLLoader().parse(buffer);
-      geo.computeVertexNormals();
-      obj = new THREE.Mesh(geo, mat());
-    } else if (ext === 'obj') {
-      obj = new OBJLoader().parse(new TextDecoder().decode(buffer));
-      obj.traverse(o => { if (o.isMesh) { if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals(); o.material = mat(); } });
-    } else throw new Error('Unsupported format: ' + ext);
-
+    const objs = [];
+    for (const p of parts) {
+      const ext = p.ext;
+      let obj;
+      if (ext === 'glb' || ext === 'gltf') {
+        const l = new GLTFLoader().setDRACOLoader(this.draco);
+        const g = await l.parseAsync(p.buffer, '');
+        obj = g.scene;
+      } else if (ext === 'stl') {
+        const geo = new STLLoader().parse(p.buffer);
+        geo.computeVertexNormals();
+        obj = new THREE.Mesh(geo, mat());
+      } else if (ext === 'obj') {
+        obj = new OBJLoader().parse(new TextDecoder().decode(p.buffer));
+        obj.traverse(o => { if (o.isMesh) { if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals(); o.material = mat(); } });
+      } else throw new Error('Unsupported format: ' + ext);
+      // Z-up STLs (CAD/printing) -> Y-up
+      if (ext === 'stl') obj.rotation.x = -Math.PI / 2;
+      objs.push(obj);
+    }
     this.clear();
-    // Z-up STLs (CAD/printing) -> Y-up
-    if (ext === 'stl') obj.rotation.x = -Math.PI / 2;
-    const wrap = new THREE.Group(); wrap.add(obj);
+    const wrap = new THREE.Group();
+    objs.forEach(o => wrap.add(o));
     const box = new THREE.Box3().setFromObject(wrap);
     const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
     const s = 4 / Math.max(size.x, size.y, size.z || 1, 1e-9);
-    obj.position.sub(c); wrap.scale.setScalar(s);
+    wrap.children.forEach(o => o.position.sub(c));
+    wrap.scale.setScalar(s);
     wrap.position.y = (size.y * s) / 2;
     this.model = wrap; this.scene.add(wrap);
     this.rawSize = size; this.scale = s;
@@ -96,7 +106,7 @@ export class Viewer {
     });
     this.setWire(this.wire);
     this.resetCamera();
-    return { tris: Math.round(tris), verts, meshes, materials: mats.size, size, ext };
+    return { tris: Math.round(tris), verts, meshes, materials: mats.size, size, ext: parts[0]?.ext };
   }
   resetCamera() {
     const h = this.model ? new THREE.Box3().setFromObject(this.model).getSize(new THREE.Vector3()).y / 2 : 1;

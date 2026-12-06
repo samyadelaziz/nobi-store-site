@@ -3,8 +3,8 @@ import { Viewer } from './viewer.js';
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const FACE_STEPS = [0, 5e3, 2e4, 5e4, 1e5, 5e5, 1e6];
-const SRC_NAME = { sketchfab: 'Sketchfab', printables: 'Printables', makerworld: 'MakerWorld', nih: 'NIH 3D', commons: 'Wikimedia Commons', smithsonian: 'Smithsonian', nasa: 'NASA', khronos: 'Khronos', poly: 'Poly Pizza', objaverse: 'Objaverse', huggingface: 'Hugging Face' };
-const STATIC_SOURCES = ['sketchfab', 'smithsonian', 'nasa', 'khronos', 'commons', 'poly', 'objaverse', 'huggingface'];
+const SRC_NAME = { sketchfab: 'Sketchfab', printables: 'Printables', makerworld: 'MakerWorld', nih: 'NIH 3D', commons: 'Wikimedia Commons', smithsonian: 'Smithsonian', nasa: 'NASA', khronos: 'Khronos', poly: 'Poly Pizza', objaverse: 'Objaverse', huggingface: 'Hugging Face', thingiverse: 'Thingiverse' };
+const STATIC_SOURCES = ['sketchfab', 'smithsonian', 'nasa', 'khronos', 'commons', 'poly', 'objaverse', 'huggingface', 'thingiverse'];
 const LOCAL_ONLY = ['printables', 'makerworld', 'nih'];
 let staticMode = false, staticApi = null;
 const sourceKeys = () => staticMode ? STATIC_SOURCES : Object.keys(SRC_NAME);
@@ -241,6 +241,11 @@ const fmtSize = b => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : (b / 102
 function pickFile(files) {
   return files.find(f => f.format === 'glb' && !f.draco) || files.find(f => f.format === 'glb') || files.find(f => !f.zip) || files[0];
 }
+// Multi-part items (e.g. Thingiverse assemblies) list an "all parts" pseudo-entry first.
+function partsOf(it) {
+  const ps = (it.files || []).filter(f => !f.zip && ['stl', 'obj', 'glb'].includes(f.format));
+  return ps.length > 1 ? ps : null;
+}
 function openModel(it) {
   cur = it; $('#modal').hidden = false; document.body.style.overflow = 'hidden';
   $('#mTitle').textContent = it.title;
@@ -273,8 +278,12 @@ function openModel(it) {
   }
   $('#embed').hidden = true; $('#embed').src = 'about:blank'; $('#tools').hidden = false; $('#convertBox').hidden = false;
   $('#fileSel').disabled = false; $('#dlOrig').textContent = '⬇ Download original';
-  $('#fileSel').innerHTML = it.files.map((f, i) => `<option value="${i}">${esc(f.label)}</option>`).join('');
-  const f = pickFile(it.files); $('#fileSel').value = it.files.indexOf(f);
+  const mp = partsOf(it);
+  it._parts = mp;
+  it._fileOpts = mp ? [{ format: 'multi', label: '⛓ All ' + mp.length + ' parts', parts: mp }, ...it.files] : it.files;
+  $('#fileSel').innerHTML = it._fileOpts.map((f, i) => `<option value="${i}">${esc(f.label)}</option>`).join('');
+  const f = mp ? it._fileOpts[0] : pickFile(it.files);
+  $('#fileSel').value = it._fileOpts.indexOf(f);
   loadRemote(f);
 }
 function setInfo(rows) { $('#info').innerHTML = rows.filter(r => r[1]).map(([k, v]) => `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join(''); }
@@ -297,6 +306,26 @@ async function loadRemote(file) {
   $('#loadTxt').textContent = 'Downloading model…';
   const v = ensureViewer();
   try {
+    if (file.format === 'multi') {
+      // download every part, then merge them into one assembly
+      const ps = file.parts;
+      const bufs = [];
+      let done = 0;
+      for (const p of ps) {
+        const b = await fetchBuf(p.url, (g, t) => { if (my === loadSeq) { $('#loadBar').style.width = ((done + (t ? g / t : 0.5)) / ps.length) * 100 + '%'; $('#loadTxt').textContent = `Downloading part ${done + 1} of ${ps.length}…`; } });
+        if (my !== loadSeq) return;
+        bufs.push({ buffer: b, ext: p.format });
+        done++;
+      }
+      curBuf = null;
+      $('#loadTxt').textContent = 'Building assembly…';
+      await new Promise(r => setTimeout(r, 30));
+      const st = await v.loadParts(bufs);
+      if (my !== loadSeq) return;
+      showStats(st, { format: ps[0].format });
+      $('#loader').hidden = true;
+      return;
+    }
     const buf = await fetchBuf(file.url, (g, t) => { if (my === loadSeq) { $('#loadBar').style.width = t ? (g / t) * 100 + '%' : '60%'; $('#loadTxt').textContent = `Downloading ${fmtSize(g)}${t ? ' / ' + fmtSize(t) : ''}`; } });
     if (my !== loadSeq) return;
     curBuf = buf; $('#loadTxt').textContent = 'Building scene…';
@@ -318,7 +347,7 @@ function showStats(st, file) {
   if (file) rows.push(['File size', curBuf ? fmtSize(curBuf.byteLength) : '']);
   setInfo(rows);
 }
-$('#fileSel').onchange = e => loadRemote(cur.files[+e.target.value]);
+$('#fileSel').onchange = e => loadRemote(cur._fileOpts ? cur._fileOpts[+e.target.value] : cur.files[+e.target.value]);
 function closeModal() {
   if ($('#modal').hidden) return;
   $('#modal').hidden = true; document.body.style.overflow = ''; loadSeq++;
@@ -332,6 +361,18 @@ const slug = s => s.replace(/[^\w.-]+/g, '_').slice(0, 60);
 $('#dlOrig').onclick = async () => {
   if (cur.viewer === 'embed' || cur.viewer === 'external') return window.open(cur.pageUrl, '_blank');
   if (cur.local) return save(new Blob([curBuf]), cur.title);
+  if (curFile?.format === 'multi') {
+    // download every part of the assembly
+    try {
+      for (const p of curFile.parts) {
+        const b = await fetchBuf(p.url);
+        save(new Blob([b]), slug(cur.title || 'model') + '_' + slug(p.label) + '.' + p.format);
+        await new Promise(r => setTimeout(r, 350));
+      }
+      toast('Download started');
+    } catch (e) { toast(e.message); }
+    return;
+  }
   try {
     if (!curBuf) curBuf = await fetchBuf(curFile.url);
     save(new Blob([curBuf]), slug(cur.title || 'model') + '.' + (curFile.format || 'bin'));
