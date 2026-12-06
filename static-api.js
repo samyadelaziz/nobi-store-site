@@ -172,7 +172,62 @@ faces: null, size: ii.size, printable: true, tags: ['stl', 'wc'],
 return { items, more: (s.query?.searchinfo?.totalhits || 0) > off + PER_SOURCE };
 }
 
-const SOURCES = { sketchfab, smithsonian, nasa, khronos, commons };
+/* ---------- bundled catalogues (Poly Pizza, Objaverse, Hugging Face) ---------- */
+const OBJV_BASE = 'https://huggingface.co/datasets/allenai/objaverse/resolve/main/';
+async function loadGzJson(name) {
+  const url = new URL('./data/' + name + '.json.gz', import.meta.url).href;
+  const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const isGzip = buf[0] === 0x1f && buf[1] === 0x8b;
+  if (isGzip && typeof DecompressionStream === 'function') {
+    const ds = new DecompressionStream('gzip');
+    const out = await new Response(new Blob([buf]).stream().pipeThrough(ds)).text();
+    return JSON.parse(out);
+  }
+  if (isGzip) throw new Error('gzip decompression unsupported in this browser');
+  return JSON.parse(new TextDecoder().decode(buf)); // already decoded by the server
+}
+async function poly(p) {
+  const all = await loadGzJson('poly');
+  const rows = all.map(m => ({ m, s: score(m.t, m.a, p.q) })).filter(x => x.s > 0);
+  rows.sort((a, b) => b.s - a.s || a.m.t.localeCompare(b.m.t));
+  const from = (p.page - 1) * PER_SOURCE;
+  const items = rows.slice(from, from + PER_SOURCE).map(({ m }) => ({
+    id: 'pp-' + m.u, source: 'poly', title: m.t, author: m.a, thumb: m.th, formats: ['glb'],
+    files: [{ format: 'glb', url: m.u, label: 'GLB · Poly Pizza' }],
+    viewer: 'three', pageUrl: m.p, license: 'Poly Pizza licence', faces: null, printable: false,
+    tags: ['poly pizza', 'google poly'],
+  }));
+  return { items, more: rows.length > from + PER_SOURCE };
+}
+async function objaverse(p) {
+  const all = await loadGzJson('objaverse');
+  const rows = all.map(m => ({ m, s: score(m.t, '', p.q) })).filter(x => x.s > 0);
+  rows.sort((a, b) => b.s - a.s || b.m.k - a.m.k || a.m.t.localeCompare(b.m.t));
+  const from = (p.page - 1) * PER_SOURCE;
+  const items = rows.slice(from, from + PER_SOURCE).map(({ m }) => ({
+    id: 'ov-' + m.u, source: 'objaverse', title: m.t, author: 'Objaverse', thumb: m.h || null,
+    formats: ['glb'], files: [{ format: 'glb', url: OBJV_BASE + m.p, label: 'GLB · Objaverse' }],
+    viewer: 'three', pageUrl: 'https://sketchfab.com/3d-models/' + m.u, license: m.l || 'See source',
+    faces: m.f || null, likes: m.k || null, views: m.v || null, printable: false, tags: ['objaverse', 'ai 3d'],
+  }));
+  return { items, more: rows.length > from + PER_SOURCE };
+}
+async function huggingface(p) {
+  const all = await loadGzJson('hf');
+  const rows = all.map(m => ({ m, s: score(m.t, m.a + ' ' + (m.c || ''), p.q) })).filter(x => x.s > 0);
+  rows.sort((a, b) => b.s - a.s || a.m.t.localeCompare(b.m.t));
+  const from = (p.page - 1) * PER_SOURCE;
+  const items = rows.slice(from, from + PER_SOURCE).map(({ m }) => ({
+    id: 'hf-' + m.c + '-' + m.f, source: 'huggingface', title: m.t, author: m.a, thumb: null,
+    formats: [/\.obj$/i.test(m.f) ? 'obj' : 'glb'],
+    files: [{ format: /\.obj$/i.test(m.f) ? 'obj' : 'glb', url: m.u, size: m.s, label: (/\.obj$/i.test(m.f) ? 'OBJ' : 'GLB') + ' · Hugging Face' }],
+    viewer: 'three', pageUrl: m.p, license: m.l || 'See dataset', faces: null,
+    printable: false, tags: ['hugging face', m.c].filter(Boolean),
+  }));
+  return { items, more: rows.length > from + PER_SOURCE };
+}
+
+const SOURCES = { sketchfab, smithsonian, nasa, khronos, commons, poly, objaverse, huggingface };
 export const STATIC_SOURCES = Object.keys(SOURCES);
 export const UNSUPPORTED_SOURCES = ['printables', 'makerworld', 'nih'];
 

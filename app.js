@@ -3,12 +3,12 @@ import { Viewer } from './viewer.js';
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const FACE_STEPS = [0, 5e3, 2e4, 5e4, 1e5, 5e5, 1e6];
-const SRC_NAME = { sketchfab: 'Sketchfab', printables: 'Printables', makerworld: 'MakerWorld', nih: 'NIH 3D', commons: 'Wikimedia Commons', smithsonian: 'Smithsonian', nasa: 'NASA', khronos: 'Khronos' };
-const STATIC_SOURCES = ['sketchfab', 'smithsonian', 'nasa', 'khronos', 'commons'];
+const SRC_NAME = { sketchfab: 'Sketchfab', printables: 'Printables', makerworld: 'MakerWorld', nih: 'NIH 3D', commons: 'Wikimedia Commons', smithsonian: 'Smithsonian', nasa: 'NASA', khronos: 'Khronos', poly: 'Poly Pizza', objaverse: 'Objaverse', huggingface: 'Hugging Face' };
+const STATIC_SOURCES = ['sketchfab', 'smithsonian', 'nasa', 'khronos', 'commons', 'poly', 'objaverse', 'huggingface'];
 const LOCAL_ONLY = ['printables', 'makerworld', 'nih'];
 let staticMode = false, staticApi = null;
 const sourceKeys = () => staticMode ? STATIC_SOURCES : Object.keys(SRC_NAME);
-const TRENDING = ['benchy', 'vase', 'planter', 'heart', 'skull', 'dragon', 'spaceship', 'low poly', 'robot', 'apollo', 'car', 'castle', 'helmet', 'dinosaur', 'flexi', 'chair'];
+const TRENDING = ['benchy', 'vase', 'planter', 'heart', 'skull', 'dragon', 'spaceship', 'low poly', 'robot', 'apollo', 'car', 'castle', 'helmet', 'dinosaur', 'chair', 'sword', 'house', 'astronaut'];
 const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem('nobi.' + k)) ?? d; } catch { return d; } },
   set: (k, v) => localStorage.setItem('nobi.' + k, JSON.stringify(v)),
