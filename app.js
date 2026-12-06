@@ -1,4 +1,4 @@
-import { Viewer } from './viewer.js';
+import { Viewer } from './viewer.js?v=2';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -109,14 +109,14 @@ async function run(append = false) {
     let data;
 const forceStatic = new URLSearchParams(location.search).has('static');
 if (staticMode || forceStatic || /\.github\.io$/i.test(location.hostname)) {
- if (!staticMode) { staticApi = await import('./static-api.js'); enterStaticMode(); }
- staticApi ||= await import('./static-api.js');
+ if (!staticMode) { staticApi = await import('./static-api.js?v=2'); enterStaticMode(); }
+ staticApi ||= await import('./static-api.js?v=2');
  data = await staticApi.searchLocal(p);
 } else {
  const r = await fetch('/api/search?' + p);
  const ct = r.headers.get('content-type') || '';
  if (!r.ok || !ct.includes('json')) {
- staticApi = await import('./static-api.js');
+ staticApi = await import('./static-api.js?v=2');
  enterStaticMode();
  data = await staticApi.searchLocal(p);
  } else data = await r.json();
